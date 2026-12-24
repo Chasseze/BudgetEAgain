@@ -1,0 +1,28 @@
+# Security and financial accuracy review
+
+This branch is a staging candidate, not a production deployment. No financial records were used in tests or changed.
+
+## Changes
+- Enforced nosniff, anti-framing, referrer and permissions headers; proposed CSP in report-only mode to avoid breaking Firebase/Google authentication or optional analytics. Enforce CSP only after staging validation.
+- Removed Firestore runtime response caching; delete the old named cache when the new application starts and on sign-out.
+- New receipts store only their owner-scoped Storage path; authenticated SDK downloads return a temporary browser object URL. Existing Firebase token-backed URLs are translated to their same-bucket path when possible; old bearer tokens are **not** revoked or migrated automatically. Existing attachments are preserved.
+- Verification mail has atomic per-account cooldown and daily limit, and confirmation tokens are consumed transactionally. Full account purge requires fresh authentication on the server; client refreshes its Firebase token. Direct owner-scoped record writes are still permitted.
+- Dashboard shows signed net cash flow, spending budget comparison and consistent decimals; reduced visual clutter, added the period selector, and corrected savings-rate wording.
+- Concurrent posts from updated clients use stable occurrence IDs and transactions; old app versions can still post with legacy random IDs, so test and refresh all clients on rollout.
+- Transaction list renders in batches, category totals aggregate in one pass, and failed transaction loading displays a warning. Historical query is intentionally unchanged until monthly rollups and recurring-report parity are designed and tested.
+
+## Staging and rollout checklist
+1. Test against a separate Firebase project with two synthetic accounts, including unauthenticated users and cross-account reads/writes; compare the actual deployed rules, not just repository files.
+2. Configure and verify CORS for authenticated SDK receipt downloads on the actual staging origin (see Firebase Storage download docs). Test upload, reopen, edit, remove, existing path-only and legacy attachments, logout and account switching. Do not revoke any existing link tokens until backups and migration are verified. Storage metadata and prior exports may contain old tokens; a planned credential migration is required.
+3. Verify email/password and Google login, email confirmation, token reuse rejection and purge on synthetic accounts only. Consider verified email and Firebase App Check in monitor mode before enforcement; never enable blindly on existing devices.
+4. Verify headers in preview, inspect CSP violations, confirm auth popups, fonts, graphs, camera, downloads and analytics opt-in; tighten and enforce only when functional.
+5. Review package vulnerability scan results, Firebase IAM/authorized domains, MFA and recovery settings. Use dependency fixes compatible with Firebase; do not blanket-upgrade or change live rules without review.
+6. Preserve all prior history. First measure Firestore reads and page performance; introduce indexed date-range reads plus monthly aggregates in a later change, preserving accurate reports and recurring schedule anchors.
+7. Test mobile and desktop with fictional zero income, expense-only deficit, balanced and positive cash flow; compare summaries against transaction totals. Run concurrent recurring posting checks.
+
+## Verification in this branch
+- Updated Firebase web SDK to 13.5.1, Admin SDK to 14.7.0, Functions SDK to 7.4.1 and Nodemailer to 11.1.0, plus compatible transitive updates. Both npm audits of production dependencies reported zero known advisories at review time. This does not prove application security or cover future disclosures.
+- The build and fictional/unit tests pass, including the report sending regression suite, confirmation replay, verification throttling, stale-account-purge rejection, receipt account/path checks and signed balance formatting.
+- A browser preview of the isolated dev server is unavailable in this environment; production Auth/Storage and the existing receipt migration require staging verification. No live project settings, transactions, or delivery recipients were changed.
+
+The newer Firebase SDK increased the generated Firebase bundle; measure cold-start time in staging before claiming overall speed improved. List rendering and category aggregation reduce work but are not a measured end-to-end speedup.

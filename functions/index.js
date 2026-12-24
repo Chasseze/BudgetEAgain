@@ -31,6 +31,10 @@ const SMTP_PASS = defineSecret("SMTP_PASS");
 // standalone Node package and can't import from the app bundle).
 const DEFAULT_BUDGET_LIMIT = 1000;
 
+const REPORT_VERIFICATION_COOLDOWN_MS = 60 * 1000;
+const REPORT_VERIFICATION_DAILY_LIMIT = 5;
+const ACCOUNT_PURGE_RECENT_AUTH_SECONDS = 5 * 60;
+
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 function createMailTransport() {
@@ -38,6 +42,8 @@ function createMailTransport() {
     host: "smtp.gmail.com",
     port: 465,
     secure: true,
+    disableFileAccess: true,
+    disableUrlAccess: true,
     auth: {
       user: SMTP_USER.value().trim(),
       pass: SMTP_PASS.value().replace(/\s/g, ""),
@@ -52,7 +58,7 @@ function normalizeEmail(value) {
 }
 
 function isValidEmail(value) {
-  return /^\S+@\S+\.\S+$/.test(value);
+  return value.length <= 254 && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -446,21 +452,26 @@ exports.requestReportEmailVerification = onCall(
     const expiresAt = admin.firestore.Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
     const db = admin.firestore();
 
-    await Promise.all([
-      db.doc(`users/${uid}/settings/preferences`).set(
-        {
-          reportEmail: email,
-          reportEmailVerified: false,
-          reportEmailVerifiedFor: "",
-        },
-        { merge: true },
-      ),
-      db.collection("reportEmailVerifications").doc(uid).set({
-        email,
-        tokenHash,
-        expiresAt,
-      }),
-    ]);
+    // Server-only, transactional per-account throttle. A failed delivery still
+    // consumes an attempt to prevent abuse of the mail service.
+    const limitRef = db.collection("reportVerificationLimits").doc(uid);
+    const verificationRef = db.collection("reportEmailVerifications").doc(uid);
+    const preferencesRef = db.doc(`users/${uid}/settings/preferences`);
+    await db.runTransaction(async (tx) => {
+      const now = Date.now();
+      const day = new Date(now).toISOString().slice(0, 10);
+      const limits = (await tx.get(limitRef)).data() || {};
+      const count = limits.day === day ? Number(limits.count) || 0 : 0;
+      if (now - (Number(limits.lastSentAt) || 0) < REPORT_VERIFICATION_COOLDOWN_MS ||
+          count >= REPORT_VERIFICATION_DAILY_LIMIT) {
+        throw new HttpsError("resource-exhausted", "Please wait before requesting another verification email.");
+      }
+      tx.set(limitRef, { day, count: count + 1, lastSentAt: now });
+      tx.set(preferencesRef, {
+        reportEmail: email, reportEmailVerified: false, reportEmailVerifiedFor: "",
+      }, { merge: true });
+      tx.set(verificationRef, { email, tokenHash, expiresAt });
+    });
 
     const confirmationUrl =
       `https://us-central1-${projectId}.cloudfunctions.net/confirmReportEmail` +
@@ -483,6 +494,9 @@ exports.requestReportEmailVerification = onCall(
 
 /** Public, token-protected endpoint linked from the verification email. */
 exports.confirmReportEmail = onRequest(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.set("Referrer-Policy", "no-referrer");
+  res.set("X-Content-Type-Options", "nosniff");
   const uid = String(req.query.uid || "");
   const token = String(req.query.token || "");
   const render = (status, title, body) => {
@@ -501,27 +515,22 @@ exports.confirmReportEmail = onRequest(async (req, res) => {
   try {
     const db = admin.firestore();
     const verificationRef = db.collection("reportEmailVerifications").doc(uid);
-    const verificationSnap = await verificationRef.get();
-    const verification = verificationSnap.data();
     const receivedHash = crypto.createHash("sha256").update(token).digest("hex");
-    const expired = !verification?.expiresAt || verification.expiresAt.toMillis() < Date.now();
-
-    if (!verification || expired || receivedHash !== verification.tokenHash) {
+    const confirmed = await db.runTransaction(async (tx) => {
+      const verification = (await tx.get(verificationRef)).data();
+      const expired = !verification?.expiresAt || verification.expiresAt.toMillis() < Date.now();
+      if (!verification || expired || receivedHash !== verification.tokenHash) return false;
+      tx.set(db.doc(`users/${uid}/settings/preferences`), {
+        reportEmail: verification.email, reportEmailVerified: true,
+        reportEmailVerifiedFor: verification.email,
+      }, { merge: true });
+      tx.delete(verificationRef);
+      return true;
+    });
+    if (!confirmed) {
       render(400, "This link is no longer valid", "Request a new report-email verification link from Budget Tracker Settings.");
       return;
     }
-
-    await Promise.all([
-      db.doc(`users/${uid}/settings/preferences`).set(
-        {
-          reportEmail: verification.email,
-          reportEmailVerified: true,
-          reportEmailVerifiedFor: verification.email,
-        },
-        { merge: true },
-      ),
-      verificationRef.delete(),
-    ]);
     render(200, "Report email confirmed", "This address can now receive Budget Tracker financial summaries. You may close this page.");
   } catch (error) {
     logger.error("Report email confirmation failed", error);
@@ -535,12 +544,19 @@ exports.purgeAccountData = onCall(async (request) => {
     throw new HttpsError("unauthenticated", "Sign in before deleting account data.");
   }
 
+  const authTime = Number(request.auth.token?.auth_time);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(authTime) || authTime > nowSeconds + 60 ||
+      nowSeconds - authTime > ACCOUNT_PURGE_RECENT_AUTH_SECONDS) {
+    throw new HttpsError("failed-precondition", "Sign in again before deleting your account.");
+  }
   const uid = request.auth.uid;
   const db = admin.firestore();
   try {
     await Promise.all([
       db.recursiveDelete(db.doc(`users/${uid}`)),
       db.collection("reportEmailVerifications").doc(uid).delete(),
+      db.collection("reportVerificationLimits").doc(uid).delete(),
       admin.storage().bucket().deleteFiles({ prefix: `receipts/${uid}/` }),
     ]);
     return { message: "Account data removed." };
@@ -613,7 +629,7 @@ exports.sendMonthlyReports = onSchedule(
         if (
           !prefs ||
           !prefs.emailReports ||
-          !reportEmail ||
+          !isValidEmail(reportEmail) ||
           prefs.reportEmailVerified !== true ||
           prefs.reportEmailVerifiedFor !== reportEmail
         ) continue;

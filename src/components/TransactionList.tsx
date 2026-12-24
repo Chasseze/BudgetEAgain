@@ -11,6 +11,7 @@ interface Transaction {
   description: string;
   date: string;
   receipt: string | null;
+  receiptPath?: string | null;
   isRecurring?: boolean;
 }
 
@@ -18,7 +19,7 @@ interface TransactionListProps {
   transactions: Transaction[];
   onEdit: (transaction: Transaction) => void;
   onDelete: (id: string) => void;
-  onViewReceipt: (receipt: string) => void;
+  onViewReceipt: (transaction: Transaction) => void;
   darkMode: boolean;
   searchQuery?: string;
   currencySymbol?: string;
@@ -167,9 +168,9 @@ const TransactionList: React.FC<TransactionListProps> = ({
                     )}
 
                     {/* Receipt indicator */}
-                    {transaction.receipt && (
+                    {(transaction.receipt || transaction.receiptPath) && (
                       <button
-                        onClick={() => onViewReceipt(transaction.receipt!)}
+                        onClick={() => onViewReceipt(transaction)}
                         className={`p-1 rounded-full transition-colors ${
                           darkMode
                             ? "text-indigo-400 hover:bg-indigo-900/50"

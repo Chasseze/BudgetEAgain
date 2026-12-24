@@ -103,7 +103,7 @@ const OverviewCards: React.FC<OverviewCardsProps> = ({
               <DollarSign className="w-5 h-5 md:w-6 md:h-6" />
             </div>
           </div>
-          <p className="text-blue-100 text-xs md:text-sm mb-1">Remaining</p>
+          <p className="text-blue-100 text-xs md:text-sm mb-1">Net cash flow</p>
           <p className="text-xl md:text-2xl lg:text-3xl font-bold truncate">
             {remaining < 0 ? '-' : ''}{currencySymbol}{formatAmount(animatedRemaining)}
           </p>
@@ -157,14 +157,14 @@ const OverviewCards: React.FC<OverviewCardsProps> = ({
             <p className="font-semibold text-sm">
               {savingsRate > 0
                 ? `You're saving ${savingsRate}% of your income`
-                : savingsRate === 0
+                : totalIncome <= 0
                 ? 'No income recorded for this period'
-                : 'Spending exceeds income this period'}
+                : savingsRate === 0 ? 'Income and expenses are balanced' : 'Spending exceeds income this period'}
             </p>
           </div>
         </div>
         <span className="text-2xl font-bold">
-          {savingsRate > 0 ? `${savingsRate}%` : '—'}
+          {totalIncome > 0 ? `${savingsRate}%` : '—'}
         </span>
       </div>
     </div>

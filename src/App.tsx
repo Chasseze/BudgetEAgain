@@ -21,6 +21,8 @@ import {
 
 // Hooks
 import useLocalStorage from "./hooks/useLocalStorage";
+import { openReceipt } from "./utils/receipts";
+import { recurringOccurrenceId } from "./utils/recurring";
 
 // Components
 import MobileNav from "./components/MobileNav";
@@ -81,6 +83,7 @@ import {
   toMinorUnits,
   exportToCSV,
   exportToJSON,
+  formatSignedCurrency,
 } from "./utils/helpers";
 
 // Constants
@@ -116,6 +119,7 @@ import {
   getDoc,
   getDocs,
   writeBatch,
+  runTransaction,
 } from "firebase/firestore";
 import {
   deleteUser,
@@ -265,6 +269,8 @@ const App: React.FC = () => {
     useState<Transaction | null>(null);
   const [editingGoal, setEditingGoal] = useState<SavingsGoal | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<string | null>(null);
+  useEffect(() => () => { if (selectedReceipt?.startsWith("blob:")) URL.revokeObjectURL(selectedReceipt); }, [selectedReceipt]);
+  const [visibleTransactionCount, setVisibleTransactionCount] = useState(50);
   const [toast, setToast] = useState<ToastData | null>(null);
 
   // Filters
@@ -306,9 +312,25 @@ const App: React.FC = () => {
     setToast({ message, onUndo });
   }, []);
 
+  const handleViewReceipt = async (transaction: { receipt: string | null; receiptPath?: string | null }) => {
+    try {
+      const uid = user?.uid;
+      const url = await openReceipt(transaction, storage, uid);
+      if (!isLocalMode && (!app || getAuth(app).currentUser?.uid !== uid)) {
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+        return;
+      }
+      setSelectedReceipt(url);
+    } catch {
+      showToast("Unable to open the receipt securely. The attachment has not been removed.");
+    }
+  };
+  useEffect(() => { setSelectedReceipt(null); }, [user?.uid]);
+
   // Firestore transactions state
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [isDataLoading, setIsDataLoading] = useState(true);
+  const [transactionLoadError, setTransactionLoadError] = useState(false);
 
   // User-scoped transactions - only load when user is authenticated
   React.useEffect(() => {
@@ -322,6 +344,8 @@ const App: React.FC = () => {
       setIsDataLoading(false);
       return;
     }
+    setTransactions([]);
+    setTransactionLoadError(false);
     setIsDataLoading(true);
     const q = query(
       collection(db, `users/${user.uid}/transactions`),
@@ -351,6 +375,10 @@ const App: React.FC = () => {
         };
       });
       setTransactions(txs);
+      setTransactionLoadError(false);
+      setIsDataLoading(false);
+    }, () => {
+      setTransactionLoadError(true);
       setIsDataLoading(false);
     });
     return () => unsubscribe();
@@ -662,6 +690,10 @@ const App: React.FC = () => {
     return currency?.symbol || "$";
   }, [userSettings.currency]);
 
+  useEffect(() => {
+    if (typeof caches !== "undefined") void caches.delete("firestore-cache").catch(() => {});
+  }, []);
+
   // Auth effect
   React.useEffect(() => {
     if (isLocalMode || !app) {
@@ -713,22 +745,27 @@ const App: React.FC = () => {
     return { totalIncome: income, totalExpenses: expenses };
   }, [filteredByDate]);
 
-  const remaining = totalIncome - totalExpenses;
+  const remaining = normaliseMoney(totalIncome - totalExpenses);
+  const remainingBudget = normaliseMoney(budgetLimit - totalExpenses);
   const budgetUsedPercent =
     budgetLimit > 0 ? (totalExpenses / budgetLimit) * 100 : 0;
 
   const categoryExpenseData = useMemo(
-    () =>
-      expenseCategories
+    () => {
+      const totals = new Map<string, number>();
+      for (const transaction of filteredByDate) {
+        if (transaction.type === "expense") {
+          totals.set(transaction.category, (totals.get(transaction.category) || 0) + transaction.amount);
+        }
+      }
+      return expenseCategories
         .map((cat) => {
           const customCatConfig = userSettings.customExpenseCategories.find(
             (c) => c.name === cat,
           );
           return {
             name: cat,
-            value: filteredByDate
-              .filter((t) => t.type === "expense" && t.category === cat)
-              .reduce((sum, t) => sum + t.amount, 0),
+            value: normaliseMoney(totals.get(cat) || 0),
             // Custom categories store their starting budget in preferences;
             // built-in categories use the dedicated category-budget settings.
             budget:
@@ -741,7 +778,8 @@ const App: React.FC = () => {
               CATEGORY_CONFIG[cat]?.color ||
               "#85C1E2",
           };
-        }),
+        });
+    },
     [
       expenseCategories,
       filteredByDate,
@@ -780,6 +818,8 @@ const App: React.FC = () => {
         ),
     [filteredByDate, filterCategory, filterType, searchQuery],
   );
+
+  useEffect(() => setVisibleTransactionCount(50), [filterDateRange, filterCategory, filterType, searchQuery]);
 
   // Monthly chart data
   const chartData = useMemo(() => {
@@ -944,10 +984,22 @@ const App: React.FC = () => {
       return;
     }
     if (!db || !user) return;
-    const batch = writeBatch(db);
-    due.forEach((d) => {
-      const ref = doc(collection(db!, `users/${user.uid}/transactions`));
-      batch.set(ref, {
+    // Deterministic occurrence IDs and transactional existence checks prevent
+    // duplicate posts when two updated clients submit at the same time.
+    const database = db;
+    const refs = await Promise.all(due.map(async (d) => ({
+      d, ref: doc(database, `users/${user.uid}/transactions`, await recurringOccurrenceId(d)),
+    })));
+    const unique = [...new Map(refs.map((entry) => [entry.ref.id, entry])).values()];
+    let posted = 0;
+    for (let i = 0; i < unique.length; i += 200) {
+      const chunk = unique.slice(i, i + 200);
+      posted += await runTransaction(database, async (tx) => {
+        const snapshots = await Promise.all(chunk.map(({ ref }) => tx.get(ref)));
+        let count = 0;
+        chunk.forEach(({ d, ref }, index) => {
+          if (snapshots[index].exists()) return;
+          tx.set(ref, {
         type: d.type,
         amountCents: toMinorUnits(d.amount),
         category: d.category,
@@ -961,11 +1013,13 @@ const App: React.FC = () => {
         recurrenceEndDate: d.recurrenceEndDate ?? null,
         goalId: null,
       });
-    });
-    await batch.commit();
-    showToast(
-      `Added ${due.length} recurring transaction${due.length !== 1 ? "s" : ""}!`,
-    );
+          count++;
+        });
+        return count;
+      });
+    }
+    showToast(`Added ${posted} recurring transaction${posted !== 1 ? "s" : ""}.`);
+
   };
 
   const handleEditTransaction = (transaction: Transaction) => {
@@ -1281,6 +1335,7 @@ const App: React.FC = () => {
         getFunctions(app),
         "purgeAccountData",
       );
+      await currentUser.getIdToken(true);
       await purgeAccountData();
       await deleteUser(currentUser);
       setUser(null);
@@ -1356,6 +1411,7 @@ const App: React.FC = () => {
                     onClick={async () => {
                       const auth = getAuth(app!);
                       await signOut(auth);
+                      if (typeof caches !== "undefined") await caches.delete("firestore-cache").catch(() => false);
                       setUser(null);
                     }}
                     className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
@@ -1417,6 +1473,11 @@ const App: React.FC = () => {
         </div>
 
         {/* Data Loading Skeleton */}
+        {transactionLoadError && (
+          <div role="alert" className="mb-4 rounded-xl border border-red-300 bg-red-50 p-4 text-red-900">
+            Unable to load transactions. Displayed totals may be incomplete. Reload to try again.
+          </div>
+        )}
         {isDataLoading && (
           <div className="space-y-6 mb-6">
             {/* Overview cards skeleton */}
@@ -1526,7 +1587,7 @@ const App: React.FC = () => {
         {activeTab === "home" && (
           <>
             {/* Recurring transactions due */}
-            {!isDataLoading && (
+            {!isDataLoading && !transactionLoadError && (
               <RecurringBanner
                 transactions={transactions}
                 darkMode={darkMode}
@@ -1548,25 +1609,24 @@ const App: React.FC = () => {
                 <div className="absolute bottom-0 right-0 w-56 h-56 bg-white/10 rounded-full blur-3xl" />
               </div>
 
-              <div className="relative z-10 px-5 py-6 md:px-8 md:py-7 flex flex-col md:flex-row md:items-center gap-6">
+              <div className="relative z-10 px-5 py-4 md:px-6 md:py-5 flex flex-col md:flex-row md:items-center gap-5">
                 {/* Left: Greeting + summary */}
                 <div className="flex-1 space-y-3">
                   <p className="text-xs font-semibold uppercase tracking-[0.18em] text-white/70">
                     Personal finance snapshot
                   </p>
-                  <h2 className="text-2xl md:text-3xl font-bold text-white leading-tight">
+                  <h2 className="text-xl md:text-2xl font-bold text-white leading-tight">
                     {user?.displayName
                       ? `Welcome back, ${user.displayName.split(" ")[0]}`
                       : "Welcome back"}
                   </h2>
-                  <p className="text-sm md:text-base text-white/80 max-w-xl">
-                    See how you&apos;re tracking{" "}
-                    {DATE_RANGE_OPTIONS.find(
-                      (o) => o.value === filterDateRange,
-                    )?.label?.toLowerCase()}
-                    . Stay on top of your spending, savings, and goals at a
-                    glance.
-                  </p>
+                  <label className="flex items-center gap-2 text-sm text-white/90">
+                    Period
+                    <select value={filterDateRange} onChange={(e) => setFilterDateRange(e.target.value)}
+                      className="rounded-lg bg-white px-3 py-2 text-indigo-950" aria-label="Dashboard period">
+                      {DATE_RANGE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
+                  </label>
 
                   <div className="mt-4 inline-flex flex-wrap gap-2 bg-black/10 rounded-2xl p-1">
                     <button
@@ -1581,13 +1641,13 @@ const App: React.FC = () => {
                     </button>
                     <button
                       onClick={() => setActiveTab("goals")}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500/90 hover:bg-emerald-400 text-white text-sm font-medium shadow-md transition-colors"
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm font-medium shadow-md transition-colors"
                     >
                       View savings goals
                     </button>
                     <button
                       onClick={() => setActiveTab("transactions")}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-500/90 hover:bg-sky-400 text-white text-sm font-medium shadow-md transition-colors"
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm font-medium shadow-md transition-colors"
                     >
                       Recent activity
                     </button>
@@ -1603,15 +1663,13 @@ const App: React.FC = () => {
                       }`}
                     >
                       <p className={`text-xs mb-1 ${darkMode ? "text-white/70" : "text-slate-500"}`}>
-                        Remaining this period
+                        Net cash flow
                       </p>
-                      <p className="text-2xl font-semibold">
-                        {currencySymbol}
-                        {Math.abs(remaining).toLocaleString(undefined, {
-                          maximumFractionDigits: 2,
-                        })}
+                      <p className={`text-2xl font-semibold tabular-nums ${remaining < 0 ? darkMode ? "text-red-300" : "text-red-700" : ""}`}>
+                        {formatSignedCurrency(remaining, currencySymbol)}
                       </p>
                       <p className={`mt-1 text-[11px] ${darkMode ? "text-white/70" : "text-slate-500"}`}>
+                        {filterDateRange === "month" ? "Spending budget left" : "Monthly limit minus selected spending"}: <strong>{formatSignedCurrency(remainingBudget, currencySymbol)}</strong><br />
                         You've used{" "}
                         <span className={`font-semibold ${darkMode ? "text-white" : "text-slate-900"}`}>
                           {Math.min(
@@ -1629,7 +1687,8 @@ const App: React.FC = () => {
                       <p className="text-lg font-semibold leading-tight">
                         {currencySymbol}
                         {totalIncome.toLocaleString(undefined, {
-                          maximumFractionDigits: 0,
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
                         })}
                       </p>
                     </div>
@@ -1641,7 +1700,8 @@ const App: React.FC = () => {
                       <p className="text-lg font-semibold leading-tight">
                         {currencySymbol}
                         {totalExpenses.toLocaleString(undefined, {
-                          maximumFractionDigits: 0,
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
                         })}
                       </p>
                     </div>
@@ -2001,14 +2061,20 @@ const App: React.FC = () => {
 
             {/* Transactions List */}
             <TransactionList
-              transactions={filteredTransactions}
+              transactions={filteredTransactions.slice(0, visibleTransactionCount)}
               onEdit={handleEditTransaction}
               onDelete={handleDeleteTransaction}
-              onViewReceipt={setSelectedReceipt}
+              onViewReceipt={handleViewReceipt}
               darkMode={darkMode}
               searchQuery={searchQuery}
               currencySymbol={currencySymbol}
             />
+            {visibleTransactionCount < filteredTransactions.length && (
+              <button className="mt-4 w-full rounded-xl border border-indigo-300 p-3 text-sm font-semibold text-indigo-600"
+                onClick={() => setVisibleTransactionCount((count) => count + 50)}>
+                Show 50 more ({filteredTransactions.length - visibleTransactionCount} remaining)
+              </button>
+            )}
           </div>
         )}
 

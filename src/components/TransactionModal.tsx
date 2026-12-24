@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { X, Camera, Upload, RefreshCw, Loader2 } from "lucide-react";
 import { storage } from "../config/firebase";
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import { ref, uploadBytes } from "firebase/storage";
+import { openReceipt } from "../utils/receipts";
 import { toDateInputValue } from "../utils/helpers";
 
 interface TransactionFormData {
@@ -87,9 +88,27 @@ const TransactionModal: React.FC<TransactionModalProps> = ({
     if (isOpen) {
       setFormData(initialData || defaultFormData);
       setErrors({});
-      setReceiptPreview(initialData?.receipt || null);
+      setReceiptPreview(null);
     }
   }, [isOpen, initialData]);
+
+  // Existing receipts are loaded through authenticated Storage access.
+  useEffect(() => {
+    if (!isOpen || (!initialData?.receipt && !initialData?.receiptPath)) return;
+    let active = true;
+    let objectUrl: string | null = null;
+    void openReceipt(initialData, storage, userId).then((url) => {
+      objectUrl = url.startsWith("blob:") ? url : null;
+      if (active) setReceiptPreview(url);
+      else if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }).catch(() => {
+      if (active) setErrors((prev) => ({ ...prev, receipt: "Unable to load saved receipt; attachment is preserved." }));
+    });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [isOpen, initialData?.receipt, initialData?.receiptPath, userId]);
 
   // Update category when type changes
   useEffect(() => {
@@ -159,10 +178,10 @@ const TransactionModal: React.FC<TransactionModalProps> = ({
     }
 
     // Check file type
-    if (!file.type.startsWith("image/")) {
+    if (!/^image\/(jpeg|png|webp|gif|heic|heif|bmp|avif)$/.test(file.type)) {
       setErrors((prev) => ({
         ...prev,
-        receipt: "Please upload an image file",
+        receipt: "Please upload a JPEG, PNG, WebP, GIF, HEIC, BMP or AVIF image",
       }));
       return;
     }
@@ -185,9 +204,8 @@ const TransactionModal: React.FC<TransactionModalProps> = ({
         const storageRef = ref(storage, fileName);
 
         await uploadBytes(storageRef, file);
-        const downloadURL = await getDownloadURL(storageRef);
-
-        setFormData((prev) => ({ ...prev, receipt: downloadURL, receiptPath: fileName }));
+        // Keep the owner-scoped path only; no persistent bearer download URL.
+        setFormData((prev) => ({ ...prev, receipt: null, receiptPath: fileName }));
         setErrors((prev) => ({ ...prev, receipt: "" }));
       } catch (error) {
         console.error("Error uploading receipt:", error);
@@ -512,7 +530,7 @@ const TransactionModal: React.FC<TransactionModalProps> = ({
           {/* Receipt Upload */}
           <div>
             <label className={labelClass}>Receipt (Optional)</label>
-            {receiptPreview || formData.receipt ? (
+            {receiptPreview || formData.receipt || formData.receiptPath ? (
               <div className="relative">
                 {isUploadingReceipt && (
                   <div className="absolute inset-0 bg-black/50 rounded-xl flex items-center justify-center z-10">
@@ -522,11 +540,9 @@ const TransactionModal: React.FC<TransactionModalProps> = ({
                     </div>
                   </div>
                 )}
-                <img
-                  src={receiptPreview || formData.receipt || ""}
-                  alt="Receipt preview"
-                  className="w-full h-40 object-cover rounded-xl"
-                />
+                {receiptPreview ? <img src={receiptPreview}
+                  alt="Receipt preview" className="w-full h-40 object-cover rounded-xl" />
+                  : <p className="p-5 text-sm">Saved receipt attached</p>}
                 <button
                   type="button"
                   onClick={removeReceipt}
