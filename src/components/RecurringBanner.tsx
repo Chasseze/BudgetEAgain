@@ -26,6 +26,7 @@ const RecurringBanner: React.FC<RecurringBannerProps> = ({
   const [dismissed, setDismissed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [posting, setPosting] = useState(false);
+  const [postError, setPostError] = useState(false);
 
   const due = useMemo(() => computeDueOccurrences(transactions), [transactions]);
 
@@ -33,8 +34,11 @@ const RecurringBanner: React.FC<RecurringBannerProps> = ({
 
   const handlePost = async () => {
     setPosting(true);
+    setPostError(false);
     try {
       await onPostAll(due);
+    } catch {
+      setPostError(true);
     } finally {
       setPosting(false);
     }
@@ -44,7 +48,7 @@ const RecurringBanner: React.FC<RecurringBannerProps> = ({
 
   return (
     <div
-      className={`mb-6 rounded-2xl border p-4 md:p-5 animate-slide-down ${
+      className={`mb-4 rounded-xl border p-3 md:p-4 animate-slide-down ${
         darkMode
           ? "bg-indigo-950/60 border-indigo-800"
           : "bg-indigo-50 border-indigo-200"
@@ -116,6 +120,7 @@ const RecurringBanner: React.FC<RecurringBannerProps> = ({
             </button>
           )}
 
+          {postError && <p role="alert" className="mt-2 text-sm text-red-600">Unable to finish posting. Refresh, then retry the remaining entries.</p>}
           <div className="mt-3 flex gap-2">
             <button
               onClick={handlePost}

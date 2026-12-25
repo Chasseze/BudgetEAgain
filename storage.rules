@@ -15,12 +15,12 @@ service firebase.storage {
     
     // Helper function to validate file size (max 5MB)
     function isValidSize() {
-      return request.resource.size < 5 * 1024 * 1024;
+      return request.resource.size <= 5 * 1024 * 1024;
     }
     
     // Helper function to validate image file type
     function isImage() {
-      return request.resource.contentType.matches('image/.*');
+      return request.resource.contentType.matches('image/(jpeg|png|webp|gif|heic|heif|bmp|avif)');
     }
     
     // Receipt images - users can only access their own receipts

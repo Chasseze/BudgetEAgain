@@ -161,3 +161,12 @@ export const projectUpcoming = (
   }
   return upcoming.sort((a, b) => a.date.localeCompare(b.date));
 };
+
+/** Stable within a series/date even if two devices post at once. */
+export async function recurringOccurrenceId(occurrence: Occurrence): Promise<string> {
+  const key = JSON.stringify([occurrence.recurringSeriesId || [
+    occurrence.type, occurrence.category, occurrence.description, occurrence.amount, occurrence.recurringFrequency,
+  ], occurrence.date]);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  return "recurring-" + Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}

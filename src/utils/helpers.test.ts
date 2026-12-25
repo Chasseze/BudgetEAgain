@@ -6,6 +6,7 @@ import {
   parseDateOnly,
   toDateInputValue,
   toMinorUnits,
+  validateImportedDate,
 } from './helpers';
 
 describe('getDateRange', () => {
@@ -57,5 +58,22 @@ describe('CSV export', () => {
     URL.createObjectURL = createObjectURL;
     URL.revokeObjectURL = revokeObjectURL;
     Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });
+  });
+});
+
+describe('CSV calendar dates', () => {
+  it('preserves year and month boundaries as supplied', () => {
+    expect(validateImportedDate('2027-01-01')).toBe('2027-01-01');
+    expect(validateImportedDate('2026-12-31')).toBe('2026-12-31');
+    expect(validateImportedDate('2027-03-01')).toBe('2027-03-01');
+    expect(validateImportedDate(' 2024-02-29 ')).toBe('2024-02-29');
+  });
+
+  it('rejects impossible dates, ambiguous formats, timestamps and gaps', () => {
+    for (const value of ['2025-02-29', '1900-02-29', '2026-04-31', '2026-00-01',
+      '2026-13-01', '2026-01-00', '12/01/2026', '2026-1-1', '2026-01-01T00:00:00Z', '']) {
+      expect(validateImportedDate(value)).toBeNull();
+    }
+    expect(validateImportedDate('2000-02-29')).toBe('2000-02-29');
   });
 });

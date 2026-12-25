@@ -5,6 +5,18 @@ export const parseDateOnly = (value: string): Date => {
   return new Date(year, month - 1, day);
 };
 
+/** Import only unambiguous, valid calendar dates; preserve the source day. */
+export const validateImportedDate = (value: string): string | null => {
+  const date = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return null;
+  const [year, month, day] = match.slice(1).map(Number);
+  if (year < 1000 || month < 1 || month > 12 || day < 1) return null;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1] ? date : null;
+};
+
 /** Format a local date for <input type="date"> and date-only persistence. */
 export const toDateInputValue = (date: Date = new Date()): string => {
   const year = date.getFullYear();
@@ -251,3 +263,9 @@ export const getContrastColor = (hexColor: string): string => {
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.5 ? '#000000' : '#ffffff';
 };
+
+/** Format a signed monetary amount without losing deficits. */
+export const formatSignedCurrency = (amount: number, symbol: string): string =>
+  `${amount < 0 ? "-" : ""}${symbol}${Math.abs(amount).toLocaleString("en-US", {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  })}`;
