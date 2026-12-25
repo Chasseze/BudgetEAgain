@@ -32,3 +32,15 @@ The newer Firebase SDK increased the generated Firebase bundle; measure cold-sta
 - Run `TZ=America/Chicago npm test` before release. January 1, month boundaries, leap years and invalid dates are covered.
 - The checked-in `.firebaserc` and `.env.production` both target production. A Hosting preview of that build is **not** isolated. Do not use it for synthetic account or write tests; use an emulator with a demo project, or a separately approved Firebase staging project and matching build-time configuration. Keep SMTP disabled in test environments.
 - Before any real import, validate and reconcile all rows (not just the visible preview), explicitly confirm income/expense, currency, category, amount, date and description, and review possible duplicates. Unknown types and categories must not be silently guessed during preparation.
+
+### Local synthetic isolation verification
+Using a deliberately nonexistent demo Firebase project, the local Auth, Firestore and Storage emulators passed all 12 isolation checks: two fictional signed-in accounts; owner transaction create/read; cross-account and signed-out transaction denial; protected report-address verification fields; owner receipt upload/download; cross-account and guest receipt denial; HTML upload rejection. No real accounts, credentials, transactions, receipts, SMTP or cloud resources were used. This verifies the candidate rules, not the deployed production rules, Google OAuth, real hosting headers or real Storage CORS.
+
+Reproduce with Java 21 and the pinned compatible CLI used for the successful test:
+
+```bash
+npm ci
+npx --yes firebase-tools@15.40.0 emulators:exec --config firebase.emulator.json --project demo-budget-isolation --only auth,firestore,storage 'node tests/firebase-isolation.mjs'
+```
+
+The test asserts loopback-only emulator addresses, hard-codes the demo project ID and never loads the production environment. A hosted staging project still needs separate approval and verification before release.
