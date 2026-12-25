@@ -38,9 +38,8 @@ function setup({ authFails = false, failRecipient = null } = {}) {
       set: (ref, data) => ledger.set(ref.id, data),
     }),
   };
-  const firestore = () => db;
-  firestore.Timestamp = { fromMillis: (value) => ({ toMillis: () => value }) };
-  firestore.FieldValue = { serverTimestamp: () => "timestamp" };
+  const Timestamp = { fromMillis: (value) => ({ toMillis: () => value }) };
+  const FieldValue = { serverTimestamp: () => "timestamp" };
   const modules = {
     "firebase-functions": { setGlobalOptions() {} },
     "firebase-functions/v2/scheduler": { onSchedule(config, fn) {
@@ -49,7 +48,9 @@ function setup({ authFails = false, failRecipient = null } = {}) {
     "firebase-functions/v2/https": { onCall() {}, onRequest() {}, HttpsError: Error },
     "firebase-functions/params": { defineSecret: () => ({ value: () => "unused" }) },
     "firebase-functions/logger": { info() {}, error() {} },
-    "firebase-admin": { initializeApp() {}, firestore },
+    "firebase-admin/app": { initializeApp() {} },
+    "firebase-admin/firestore": { getFirestore: () => db, Timestamp, FieldValue },
+    "firebase-admin/storage": { getStorage: () => ({}) },
     nodemailer: { createTransport: () => ({
       verify: async () => { if (authFails) throw new Error("SMTP auth rejected"); },
       sendMail: async (mail) => {
