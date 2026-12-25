@@ -26,3 +26,9 @@ This branch is a staging candidate, not a production deployment. No financial re
 - A browser preview of the isolated dev server is unavailable in this environment; production Auth/Storage and the existing receipt migration require staging verification. No live project settings, transactions, or delivery recipients were changed.
 
 The newer Firebase SDK increased the generated Firebase bundle; measure cold-start time in staging before claiming overall speed improved. List rendering and category aggregation reduce work but are not a measured end-to-end speedup.
+
+### CSV import date and staging isolation follow-up
+- Date-only CSV input must be valid ISO calendar format (YYYY-MM-DD); invalid or ambiguous dates block import until corrected. A prior UTC conversion could shift the first day of a month or year to the previous day in US Central time.
+- Run `TZ=America/Chicago npm test` before release. January 1, month boundaries, leap years and invalid dates are covered.
+- The checked-in `.firebaserc` and `.env.production` both target production. A Hosting preview of that build is **not** isolated. Do not use it for synthetic account or write tests; use an emulator with a demo project, or a separately approved Firebase staging project and matching build-time configuration. Keep SMTP disabled in test environments.
+- Before any real import, validate and reconcile all rows (not just the visible preview), explicitly confirm income/expense, currency, category, amount, date and description, and review possible duplicates. Unknown types and categories must not be silently guessed during preparation.

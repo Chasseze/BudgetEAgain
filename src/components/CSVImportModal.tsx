@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import { Upload, X, FileText, AlertCircle, CheckCircle, ChevronDown } from 'lucide-react';
-import { parseCSV, toDateInputValue } from '../utils/helpers';
+import { parseCSV, validateImportedDate } from '../utils/helpers';
 
 interface ImportedRow {
   date: string;
@@ -125,12 +125,8 @@ const CSVImportModal: React.FC<CSVImportModalProps> = ({
         const rawCat = row[catIdx]?.trim() || 'Other';
         const rawDesc = row[descIdx]?.trim() || '';
 
-        // Normalise date
-        let date = rawDate;
-        const d = new Date(rawDate);
-        if (!isNaN(d.getTime())) {
-          date = toDateInputValue(d);
-        }
+        // Keep the original calendar date, never reinterpret it in a timezone.
+        const date = validateImportedDate(rawDate) ?? '';
 
         // Normalise amount
         const amount = parseFloat(rawAmount.replace(/[^0-9.-]/g, ''));
@@ -150,8 +146,14 @@ const CSVImportModal: React.FC<CSVImportModalProps> = ({
   }, [rawRows, mapping, allCategories, expenseCategories, incomeCategories]);
 
   const mappingValid = REQUIRED.every((r) => mapping.includes(r));
+  const invalidDateCount = useMemo(() => {
+    const index = mapping.indexOf('date');
+    if (index === -1) return 0;
+    return rawRows.filter((row) => !validateImportedDate(row[index] ?? '')).length;
+  }, [rawRows, mapping]);
 
   const handleImport = async () => {
+    if (invalidDateCount > 0) return;
     setImporting(true);
     setError(null);
     try {
@@ -251,7 +253,7 @@ const CSVImportModal: React.FC<CSVImportModalProps> = ({
                 />
               </label>
               <p className={`text-xs mt-4 ${textSecondary}`}>
-                Expected columns: Date, Amount, Type (income/expense), Category, Description
+                Expected columns: Date (YYYY-MM-DD), Amount, Type (income/expense), Category, Description
               </p>
             </div>
           )}
@@ -328,6 +330,12 @@ const CSVImportModal: React.FC<CSVImportModalProps> = ({
               <p className={`text-sm ${textSecondary} mb-3`}>
                 {parsedRows.length} of {rawRows.length} rows ready to import.
               </p>
+              {invalidDateCount > 0 && (
+                <p role="alert" className="text-sm text-red-500 mb-3">
+                  {invalidDateCount} row(s) contain missing, invalid or ambiguous dates.
+                  Correct them to YYYY-MM-DD in the CSV and upload again before importing.
+                </p>
+              )}
               <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-700">
                 <table className="w-full text-xs">
                   <thead>
@@ -371,7 +379,7 @@ const CSVImportModal: React.FC<CSVImportModalProps> = ({
                 </button>
                 <button
                   onClick={handleImport}
-                  disabled={importing || parsedRows.length === 0}
+                  disabled={importing || parsedRows.length === 0 || invalidDateCount > 0}
                   className="flex-1 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
                 >
                   {importing ? (
