@@ -17,11 +17,13 @@ const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 const { defineSecret } = require("firebase-functions/params");
 const logger = require("firebase-functions/logger");
-const admin = require("firebase-admin");
+const { initializeApp } = require("firebase-admin/app");
+const { getFirestore, Timestamp, FieldValue } = require("firebase-admin/firestore");
+const { getStorage } = require("firebase-admin/storage");
 const nodemailer = require("nodemailer");
 const crypto = require("crypto");
 
-admin.initializeApp();
+initializeApp();
 setGlobalOptions({ maxInstances: 10 });
 
 const SMTP_USER = defineSecret("SMTP_USER");
@@ -449,8 +451,8 @@ exports.requestReportEmailVerification = onCall(
     const uid = request.auth.uid;
     const token = crypto.randomBytes(32).toString("base64url");
     const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-    const expiresAt = admin.firestore.Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
-    const db = admin.firestore();
+    const expiresAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
+    const db = getFirestore();
 
     // Server-only, transactional per-account throttle. A failed delivery still
     // consumes an attempt to prevent abuse of the mail service.
@@ -513,7 +515,7 @@ exports.confirmReportEmail = onRequest(async (req, res) => {
   }
 
   try {
-    const db = admin.firestore();
+    const db = getFirestore();
     const verificationRef = db.collection("reportEmailVerifications").doc(uid);
     const receivedHash = crypto.createHash("sha256").update(token).digest("hex");
     const confirmed = await db.runTransaction(async (tx) => {
@@ -551,13 +553,13 @@ exports.purgeAccountData = onCall(async (request) => {
     throw new HttpsError("failed-precondition", "Sign in again before deleting your account.");
   }
   const uid = request.auth.uid;
-  const db = admin.firestore();
+  const db = getFirestore();
   try {
     await Promise.all([
       db.recursiveDelete(db.doc(`users/${uid}`)),
       db.collection("reportEmailVerifications").doc(uid).delete(),
       db.collection("reportVerificationLimits").doc(uid).delete(),
-      admin.storage().bucket().deleteFiles({ prefix: `receipts/${uid}/` }),
+      getStorage().bucket().deleteFiles({ prefix: `receipts/${uid}/` }),
     ]);
     return { message: "Account data removed." };
   } catch (error) {
@@ -581,7 +583,7 @@ exports.sendMonthlyReports = onSchedule(
     secrets: [SMTP_USER, SMTP_PASS],
   },
   async (event) => {
-    const db = admin.firestore();
+    const db = getFirestore();
     // Keep retries tied to the original scheduled month, even across a month boundary.
     // Run-now requests can carry the NEXT scheduled date. Clamp that to now
     // while preserving past schedule times for retries across month boundaries.
@@ -661,7 +663,7 @@ exports.sendMonthlyReports = onSchedule(
           transaction.set(deliveryRef, {
             status: "sending",
             reportMonth,
-            leaseUntil: admin.firestore.Timestamp.fromMillis(Date.now() + 10 * 60 * 1000),
+            leaseUntil: Timestamp.fromMillis(Date.now() + 10 * 60 * 1000),
           });
           return "claimed";
         });
@@ -725,7 +727,7 @@ exports.sendMonthlyReports = onSchedule(
         await deliveryRef.set({
           status: "sent",
           reportMonth,
-          sentAt: admin.firestore.FieldValue.serverTimestamp(),
+          sentAt: FieldValue.serverTimestamp(),
         });
         claimed = false;
         sent++;
