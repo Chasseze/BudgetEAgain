@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatSignedCurrency } from './helpers';
 import { recurringOccurrenceId, type Occurrence } from './recurring';
-import { ownedReceiptPath } from './receipts';
+import { ownedReceiptPath, receiptImageBlob } from './receipts';
 
 describe('budget display and privacy', () => {
   it('preserves expense-only deficits and currency decimals', () => {
@@ -20,6 +20,15 @@ describe('budget display and privacy', () => {
     expect(ownedReceiptPath({ receipt }, 'alice', 'other-bucket')).toBeNull();
     expect(ownedReceiptPath({ receipt }, 'bob', 'my-bucket')).toBeNull();
     expect(ownedReceiptPath({ receipt: 'https://example.com/image.jpg' }, 'alice', 'my-bucket')).toBeNull();
+  });
+  it('restores a missing or generic browser blob MIME only from valid storage metadata', () => {
+    const raw = new Blob(['abc']);
+    expect(receiptImageBlob(raw, 'image/png', 3).type).toBe('image/png');
+    expect(receiptImageBlob(new Blob(['abc'], {type:'application/octet-stream'}), 'image/webp', 3).type).toBe('image/webp');
+    expect(() => receiptImageBlob(raw, 'text/html', 3)).toThrow();
+    expect(() => receiptImageBlob(raw, 'image/svg+xml', 3)).toThrow();
+    expect(() => receiptImageBlob(new Blob(['abc'], {type:'text/html'}), 'image/png', 3)).toThrow();
+    expect(() => receiptImageBlob(raw, 'image/png', 4)).toThrow();
   });
   it('makes concurrent recurring posts refer to the same series and date', async () => {
     const first: Occurrence = { type: 'expense', amount: 21.32, category: 'Bills', description: 'Test service', date: '2026-12-24', recurringFrequency: 'monthly', recurringSeriesId: 'test-series' };
