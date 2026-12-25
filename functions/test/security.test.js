@@ -22,8 +22,7 @@ function setup() {
     }),
     recursiveDelete: async (r) => { purged.push(r.name); },
   };
-  const firestore = () => db;
-  firestore.Timestamp = { fromMillis: (n) => ({ toMillis: () => n }) };
+  const Timestamp = { fromMillis: (n) => ({ toMillis: () => n }) };
   const exports = {};
   const modules = {
     "firebase-functions": { setGlobalOptions() {} },
@@ -31,7 +30,9 @@ function setup() {
     "firebase-functions/v2/https": { onCall: (...args) => args.at(-1), onRequest: (fn) => fn, HttpsError },
     "firebase-functions/params": { defineSecret: () => ({ value: () => "test" }) },
     "firebase-functions/logger": { info() {}, error() {} },
-    "firebase-admin": { initializeApp() {}, firestore, storage: () => ({ bucket: () => ({ deleteFiles: async ({prefix}) => purged.push(prefix) }) }) },
+    "firebase-admin/app": { initializeApp() {} },
+    "firebase-admin/firestore": { getFirestore: () => db, Timestamp, FieldValue: { serverTimestamp: () => ({}) } },
+    "firebase-admin/storage": { getStorage: () => ({ bucket: () => ({ deleteFiles: async ({prefix}) => purged.push(prefix) }) }) },
     nodemailer: { createTransport: () => ({ sendMail: async (mail) => mails.push(mail) }) },
     crypto,
   };
