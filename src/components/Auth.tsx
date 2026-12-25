@@ -34,6 +34,16 @@ const Auth: React.FC<AuthProps> = ({ onAuth, compact }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
+  // The alternate Firebase Hosting address lives on the same origin as the
+  // auth helper. Show a clear next step if the popup fallback navigates here.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("googleFallback") !== "1") return;
+    url.searchParams.delete("googleFallback");
+    window.history.replaceState(null, "", url.toString());
+    setNotice("Continue with Google again to finish signing in securely.");
+  }, []);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -148,7 +158,17 @@ const Auth: React.FC<AuthProps> = ({ onAuth, compact }) => {
           err.code === 'auth/popup-blocked' ||
           err.code === 'auth/cancelled-popup-request') {
         try {
-          // Use redirect as fallback
+          // Redirect works reliably only when the Firebase helper and app
+          // share an origin. For the companion web.app address, move to the
+          // verified, same-project firebaseapp.com address first. Never read
+          // a destination from user-controlled URL parameters.
+          const projectId = app?.options.projectId;
+          const authDomain = app?.options.authDomain;
+          if (projectId && authDomain === projectId + ".firebaseapp.com" &&
+              window.location.hostname === projectId + ".web.app") {
+            window.location.assign("https://" + authDomain + "/?googleFallback=1");
+            return;
+          }
           await signInWithRedirect(auth, provider);
           // The page will redirect, so no need to handle result here
           return;
